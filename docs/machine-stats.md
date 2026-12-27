@@ -50,6 +50,10 @@ On a Mac, [macmon](https://github.com/vladkens/macmon) (`brew install macmon`) r
 
 Linux reads the CPU's power from its energy counter, `/sys/class/powercap/intel-rapl:0/energy_uj`. Many distributions keep it to root, since its readings can tell something about other workloads on the machine ([Intel's note](https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/advisory-guidance/running-average-power-limit-energy-reporting.html)). The package reads it only when the account already can, and never asks for more rights: otherwise that machine's row has no CPU power (an NVIDIA GPU's still shows).
 
+## Choosing which machines show stats
+
+Press **Ctrl+Shift+M**, or open **Machine Stats: choose machines…** from the command palette, to open a small dialog with a checkbox for **This computer** and one for each connected machine. Untick a machine to hide it: its row disappears, its figures are cleared, and no local or remote checks are made for it any more, while the other machines keep reading as usual. A read already on its way for a machine you hide is dropped. Tick it again to read and show it from scratch. The choice is saved and applies wherever the rows are drawn, in the Spaces sidebar and in Machine Stats' own panel. It works independently of the **Machine Stats** switch, which turns all collection off.
+
 ## When it reads
 
 Every 10 seconds, and only while Herdr is the active window. **Stats refresh** in **[Power Tools Settings](powertools-settings.md) → Features** makes it 30 or 60 seconds. Turn **Machine Stats** off there to remove the rows and stop the timer and all local and remote checks. Power Tools discards any readings still on the way. Turning it back on starts fresh.

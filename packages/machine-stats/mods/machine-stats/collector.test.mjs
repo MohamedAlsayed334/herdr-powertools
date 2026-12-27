@@ -14,6 +14,7 @@ const STUBS = {
     export const props = () => ({});
     export const window = () => ({ active: h().active !== false, visible: true, platform: h().platform ?? "macos" });
     export const checking = () => false;
+    export const closeOverlay = () => {};
     export const layoutOptions = () => h().options;
     export const settings = () => ({});
     export const exec = (cmd, args, opts) => h().exec(cmd, args, opts ?? {});
@@ -23,7 +24,7 @@ const STUBS = {
     export class View {}
     export const div = el, svg = el;`,
   "gpui-base": `const el = () => new Proxy(function () {}, { get: (_t, p) => (p === "then" ? undefined : () => el()) });
-    export const v_flex = el, h_flex = el, Popover = { new: el };`,
+    export const v_flex = el, h_flex = el, Popover = { new: el }, Button = { new: el }, Checkbox = { new: el };`,
 };
 const hooks = `const STUBS = ${JSON.stringify(STUBS)};
 export async function resolve(spec, ctx, next) {
@@ -579,6 +580,81 @@ test("a Windows in another language: the row reads typeperf's header by the name
     const win = winRow(c);
     assert.equal(win.error, undefined);
     assert.deepEqual([Math.round(win.cpu), Math.round(win.ram), Math.round(win.disk)], [19, 53, 97]);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("hiding a machine clears its figures and stops polling it", async () => {
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"]);
+  try {
+    await c.settle();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10);
+    const before = c.calls.length;
+
+    c.h.shared["powertools.stats.machines"] = { box: false };
+    c.tick();
+    await c.settle();
+    assert.equal(c.h.shared[STATS_KEY].machines.box, undefined, "no figures for a hidden machine");
+    assert.equal(c.h.shared[STATS_KEY].machines[""].cpu, 10, "this computer stays");
+
+    c.advance(60_000); c.tick(); await c.settle();
+    assert.equal(c.calls.slice(before).filter((x) => x.on === "box").length, 0, "no reads for the hidden machine");
+    assert.ok(c.calls.slice(before).some((x) => x.on === null), "this computer is still read");
+    assert.equal(c.h.shared["powertools.stats.machines"].box, false, "the collector leaves the preference alone");
+
+    c.h.shared["powertools.stats.machines"] = {};
+    c.tick(); await c.settle();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "showing it again reads it");
+  } finally {
+    await c.stop();
+  }
+});
+
+test("a read begun before a machine is hidden is dropped, even after it is shown again", async () => {
+  const pending = [];
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH && on === "box") { const d = deferred(); pending.push(d); return d.promise; }
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"]);
+  try {
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 1, "the box's read started");
+
+    c.h.shared["powertools.stats.machines"] = { box: false };
+    c.tick();
+    pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY]?.machines?.box, undefined, "the hidden read isn't published");
+
+    c.h.shared["powertools.stats.machines"] = {};
+    c.tick();
+    assert.equal(pending.length, 2, "showing it starts a fresh read");
+    pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("hiding this computer stops its reads while remote machines still read", async () => {
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"], { "powertools.stats.machines": { "": false } });
+  try {
+    await c.settle();
+    assert.equal(c.h.shared[STATS_KEY]?.machines?.[""], undefined, "no figures for this computer");
+    assert.equal(c.h.shared[STATS_KEY]?.machines?.box?.cpu, 10, "the remote machine still reads");
+    assert.equal(c.calls.some((x) => x.on === null), false, "no local commands");
   } finally {
     await c.stop();
   }

@@ -6,8 +6,12 @@
 //   headless: true   collect only, draw nothing (a 0 px block in a layout whose sidebar draws them)
 //   interval: s      seconds between reads when there is no saved Stats refresh choice (default 10, at least 5)
 //   compact: true    smaller type in the standalone panel
+//   overlay: ...     the "Choose machines" dialog, opened by the palette entry or Ctrl+Shift+M
 //
 // Without `headless` it draws its own panel (machine name + row each), for any layout.
+// Shared "powertools.stats.machines" maps a machine name ("" is this computer) to false for the
+// machines to hide; absent or true means shown. Hidden machines are not polled and have no
+// figures published, so any reader (spaces-sidebar or this mod's own panel) drops their row.
 //
 // What it costs, and what keeps it small:
 // - One copy collects, whichever started first (module scope is shared by every copy of the mod).
@@ -29,6 +33,7 @@ import { detect, read, extras, EXTRA_RETRY_MS } from "./collect.js";
 import { shownKey } from "./parse.js";
 import { statsRow, statsSide, currentStats, STATS_KEY, HEARTBEAT_MS } from "./stats-row.js";
 import * as alias from "./alias.js";
+import { chooseMachines, SHOWN_KEY } from "./choose.js";
 
 // This mod's folder, where the row's icons are (stat-*.svg).
 const MOD = "machine-stats";
@@ -44,18 +49,21 @@ const EXTRAS_WITHIN_MS = 2000;
 let collector = null;
 
 const namesHidden = () => shared("names.hidden") === true;
+const statsShown = (m) => (shared(SHOWN_KEY) ?? {})[m ?? ""] !== false;
 
 export default class MachineStats extends View {
   init(_p, cx) {
+    const p = props() ?? {};
+    // props() may answer for another copy after an await: keep what it says now.
+    this.overlay = p.overlay;
     this.machines = new Map(); // "" (this computer) or name -> { info, busy, next, fails, epoch, goodAt, extraBusy, extraNext }
     this.data = {};            // the same keys -> stats, as published
     this.shown = {};           // the same keys -> shownKey of what was published
     this.live = new Set();     // the keys the last tick asked for
     this.gen = 0;              // bumped when the switch turns off: reads begun before it are dropped
     this.publishedAt = 0;      // when the figures were last written
-    // props() may answer for another copy after an await: keep what it says now.
-    this.propSec = Number(props()?.interval) || 0;
-    if (checking()) return;
+    this.propSec = Number(p.interval) || 0;
+    if (checking() || this.overlay) return;
     this.start(cx);
   }
 
@@ -132,9 +140,11 @@ export default class MachineStats extends View {
       // nothing shows until its own first read.
       if (shared(STATS_KEY) != null) setShared(STATS_KEY, null);
     }
-    // Before the active check: a machine that leaves while Herdr is in the background loses its
-    // figures then, so they can't come back as current when it reconnects. Writes only on a change.
-    const names = [null, ...machines().filter((m) => m.name && m.layout !== "unavailable").map((m) => m.name)];
+    // Before the active check: a machine that leaves, or is hidden in the chooser, while Herdr is
+    // in the background loses its figures then, so they can't come back as current when it
+    // reconnects or is shown again. Writes only on a change.
+    const names = [null, ...machines().filter((m) => m.name && m.layout !== "unavailable").map((m) => m.name)]
+      .filter(statsShown);
     const live = this.live = new Set(names.map((m) => m ?? ""));
     // A read still running for a machine that left belongs to before it left: drop it even if
     // the machine comes back (its first read included, before it had figures).
@@ -196,6 +206,7 @@ export default class MachineStats extends View {
   }
 
   render(cx) {
+    if (this.overlay) return chooseMachines(this.overlay);
     // Reading the preference here makes Herdr redraw the retained copy on re-enable.
     const on = this.on();
     if (!checking() && on !== Boolean(this.timer)) cx.spawn(async cx => {
