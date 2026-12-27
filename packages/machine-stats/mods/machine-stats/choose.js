@@ -6,6 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { Button, Checkbox, h_flex, v_flex } from "gpui-base";
 import { closeOverlay, machines, setShared, shared, theme } from "herdr";
+import * as alias from "./alias.js";
 
 export const SHOWN_KEY = "powertools.stats.machines";
 const NONE = "#00000000";
@@ -46,6 +47,7 @@ function row(t, key, label, on, toggle) {
 export function chooseMachines(overlay) {
   const t = theme();
   const pref = shared(SHOWN_KEY) ?? {};
+  const hidden = shared("names.hidden") === true;
   const close = () => closeOverlay(overlay);
   const toggle = (key, on, cx) => {
     const next = { ...(shared(SHOWN_KEY) ?? {}) };
@@ -60,6 +62,8 @@ export function chooseMachines(overlay) {
       .child(div().text_size(15).font_semibold().child("Choose machines"))
       .child(esc(t, close)))
     .child(div().text_size(11.5).text_color(t.dim).child("Hide a machine to stop its stats row and polling."))
+    // While names are hidden, draw made-up machine labels (also in accessibility labels);
+    // the real key stays for the preference and the row's id.
     .child(v_flex().gap(2).children(list.map((k) =>
-      row(t, k, k || "This computer", pref[k] !== false, toggle))));
+      row(t, k, k ? (hidden ? alias.machine(k) : k) : "This computer", pref[k] !== false, toggle))));
 }

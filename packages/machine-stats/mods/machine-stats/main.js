@@ -147,8 +147,14 @@ export default class MachineStats extends View {
       .filter(statsShown);
     const live = this.live = new Set(names.map((m) => m ?? ""));
     // A read still running for a machine that left belongs to before it left: drop it even if
-    // the machine comes back (its first read included, before it had figures).
-    for (const [k, st] of this.machines) if (!live.has(k)) st.epoch += 1;
+    // the machine comes back (its first read included, before it had figures). A hidden machine
+    // also drops its cached setup, schedule, backoff and card extras, so showing it again starts
+    // from scratch; a machine that merely disconnected keeps its state as before.
+    for (const [k, st] of this.machines) {
+      if (live.has(k)) continue;
+      st.epoch += 1;
+      if (!statsShown(k)) this.machines.delete(k);
+    }
     const gone = Object.keys(this.data).filter((k) => !live.has(k));
     if (gone.length) {
       for (const k of gone) { delete this.data[k]; delete this.shown[k]; }
@@ -169,8 +175,9 @@ export default class MachineStats extends View {
       if (st.busy || now < st.next) continue;
       st.busy = true;
       const gen = this.gen, epoch = st.epoch;
-      // Dropped if the switch went off meanwhile, or the machine left the list (even if it is back).
-      const stale = () => gen !== this.gen || epoch !== st.epoch || !this.on() || !this.live.has(k);
+      // Dropped if the switch went off meanwhile, the machine left the list (even if it is back),
+      // or the chooser hid it before the collector's next tick.
+      const stale = () => gen !== this.gen || epoch !== st.epoch || !this.on() || !this.live.has(k) || !statsShown(k);
       // No command starts once its answer is no longer wanted, or while Herdr isn't in front.
       const wanted = () => !stale() && this.allowed();
       cx.spawn(async () => {
@@ -220,7 +227,8 @@ export default class MachineStats extends View {
     const t = theme();
     const value = shared(STATS_KEY);
     const hidden = namesHidden();
-    const keys = ["", ...Object.keys(value?.machines ?? {}).filter((k) => k && currentStats(value, k)).sort()];
+    const keys = ["", ...Object.keys(value?.machines ?? {}).filter((k) => k && currentStats(value, k)).sort()]
+      .filter(statsShown);
     return v_flex().id("machine-stats").size_full().overflow_y_scrollbar().bg(t.chrome).py(4).gap(2).children(
       keys.map((k) => v_flex().flex_none()
         .child(h_flex().h(22).px(8).gap(7).items_center().text_size(11).text_color(t.dim)

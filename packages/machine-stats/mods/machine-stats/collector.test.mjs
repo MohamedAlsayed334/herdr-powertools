@@ -615,7 +615,7 @@ test("hiding a machine clears its figures and stops polling it", async () => {
   }
 });
 
-test("a read begun before a machine is hidden is dropped, even after it is shown again", async () => {
+test("a read begun before a machine is hidden is dropped while it is still hidden", async () => {
   const pending = [];
   const c = await start((cmd, args, on) => {
     if (args?.[1] === UNAME) return ok("Linux\n");
@@ -629,16 +629,79 @@ test("a read begun before a machine is hidden is dropped, even after it is shown
 
     c.h.shared["powertools.stats.machines"] = { box: false };
     c.tick();
+    assert.equal(c.view.machines.has("box"), false, "its cached collector state is gone");
     pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
     for (let i = 0; i < 5; i++) await flush();
     assert.equal(c.h.shared[STATS_KEY]?.machines?.box, undefined, "the hidden read isn't published");
 
     c.h.shared["powertools.stats.machines"] = {};
-    c.tick();
+    c.tick(); await flush();
     assert.equal(pending.length, 2, "showing it starts a fresh read");
     pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
     for (let i = 0; i < 5; i++) await flush();
     assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("a read begun before a machine was hidden is dropped, even after it is shown again", async () => {
+  const pending = [];
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH && on === "box") { const d = deferred(); pending.push(d); return d.promise; }
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"]);
+  try {
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 1, "the box's read started");
+
+    c.h.shared["powertools.stats.machines"] = { box: false };
+    c.tick();
+    c.h.shared["powertools.stats.machines"] = {};
+    c.tick(); await flush();
+    assert.equal(pending.length, 2, "showing it starts a fresh read");
+
+    pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.notEqual(c.h.shared[STATS_KEY]?.machines?.box?.cpu, 99, "the old read isn't published");
+
+    pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "only the fresh read is published");
+  } finally {
+    await c.stop();
+  }
+});
+
+test("hiding a machine discards its backoff and card extras, so showing it again starts fresh", async () => {
+  let typeperf = 0;
+  const box = windowsBox({
+    typeperf: () => (typeperf++ === 0 ? { code: 1, stdout: "", stderr: "boom" } : ok(TYPEPERF_WIN)),
+  });
+  const c = await start(box.answer, ["win"]);
+  try {
+    await c.settle();
+    c.advance(1000); c.tick(); await turns();
+    assert.equal(asked(c).length, 5, "in failure backoff: no fresh read yet");
+
+    c.h.shared["powertools.stats.machines"] = { win: false };
+    c.tick();
+    assert.equal(winRow(c), undefined);
+    assert.equal(c.view.machines.has("win"), false);
+
+    c.h.shared["powertools.stats.machines"] = {};
+    c.tick(); await c.settle();
+    assert.deepEqual(asked(c).slice(5), ["sh", "cmd", "once", "typeperf", "nvidia-smi"],
+      "detection and reading start from scratch, without the old deadline");
+    assert.equal(winRow(c).error, undefined);
+    assert.equal(Math.round(winRow(c).ram), 53);
+
+    c.advance(1000); c.tick(); await c.settle();
+    assert.deepEqual(asked(c).slice(10), ["extra"], "card extras are asked again");
+    c.advance(10_000); c.tick(); await c.settle();
+    assert.match(winRow(c).more.cpuName, /i7-10700/, "and reach the card");
   } finally {
     await c.stop();
   }
