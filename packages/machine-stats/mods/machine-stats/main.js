@@ -27,13 +27,13 @@
 //   Herdr's, so without that an old sample would show as current after the collector is gone.
 //   The collector also clears its figures when it starts and when it closes.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { machines, shared, setShared, theme, props, window, checking, layoutOptions } from "herdr";
 import { detect, read, extras, EXTRA_RETRY_MS } from "./collect.js";
 import { shownKey } from "./parse.js";
 import { statsRow, statsSide, currentStats, STATS_KEY, HEARTBEAT_MS } from "./stats-row.js";
 import * as alias from "./alias.js";
-import { chooseMachines, SHOWN_KEY } from "./choose.js";
+import { chooseMachines, SHOWN_KEY, onShownChange } from "./choose.js";
 
 // This mod's folder, where the row's icons are (stat-*.svg).
 const MOD = "machine-stats";
@@ -63,7 +63,12 @@ export default class MachineStats extends View {
     this.gen = 0;              // bumped when the switch turns off: reads begun before it are dropped
     this.publishedAt = 0;      // when the figures were last written
     this.propSec = Number(p.interval) || 0;
-    if (checking() || this.overlay) return;
+    if (this.overlay) {
+      this.choose = { scroll: ScrollHandle.new(), handle: cx.focus_handle(), at: 0 };
+      this.choose.handle.focus();
+      return;
+    }
+    if (checking()) return;
     this.start(cx);
   }
 
@@ -81,10 +86,28 @@ export default class MachineStats extends View {
     this.machines.clear();
     this.data = {};
     this.shown = {};
+    this.off?.();
+    this.off = null;
     if (collector === this) {
       collector = null;
       if (shared(STATS_KEY) != null) setShared(STATS_KEY, null);
     }
+  }
+
+  // The chooser changed a machine's preference. Hiding it takes effect now, not on the next tick:
+  // an untick and tick inside one second must not let its figures back or keep its failure backoff.
+  // Showing it again needs nothing here: its cached state is already gone, so the next tick starts
+  // from scratch.
+  shownChanged(key, shown) {
+    if (collector !== this || shown) return;
+    const st = this.machines.get(key);
+    if (st) st.epoch += 1;
+    this.machines.delete(key);
+    this.live.delete(key);
+    if (!Object.hasOwn(this.data, key)) return;
+    delete this.data[key];
+    delete this.shown[key];
+    this.publish();
   }
 
   async close() {
@@ -136,6 +159,8 @@ export default class MachineStats extends View {
     if (collector && collector !== this) return;
     if (!collector) {
       collector = this;
+      this.off?.();
+      this.off = onShownChange((key, shown) => this.shownChanged(key, shown));
       // What's there is from before this collector (a sample saved before Herdr restarted):
       // nothing shows until its own first read.
       if (shared(STATS_KEY) != null) setShared(STATS_KEY, null);
@@ -213,7 +238,7 @@ export default class MachineStats extends View {
   }
 
   render(cx) {
-    if (this.overlay) return chooseMachines(this.overlay);
+    if (this.overlay) return chooseMachines(this.overlay, this.choose);
     // Reading the preference here makes Herdr redraw the retained copy on re-enable.
     const on = this.on();
     if (!checking() && on !== Boolean(this.timer)) cx.spawn(async cx => {

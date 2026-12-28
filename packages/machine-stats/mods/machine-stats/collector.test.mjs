@@ -5,13 +5,30 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 
+const ELEMENT = `const el = (eid) => {
+    const kids = [];
+    const self = new Proxy(function () {}, { get: (_t, k) => {
+      if (k === "then") return undefined;
+      if (k === "kids") return kids;
+      if (k === "eid") return eid;
+      if (k in _t) return _t[k];
+      return (...a) => {
+        if (k === "child" || k === "trigger" || k === "content") kids.push(a[0]);
+        else if (k === "children") kids.push(...a[0]);
+        else if (k === "when" && a[0]) a[1](self);
+        else if (k !== "when") _t[k] = a[0];
+        return self;
+      };
+    } });
+    return self;
+  };`;
 const STUBS = {
   herdr: `const h = () => globalThis.__herdr;
     export const machines = () => h().machines;
     export const shared = (k) => h().shared[k];
     export const setShared = (k, v) => { h().writes += 1; if (v == null) delete h().shared[k]; else h().shared[k] = v; };
     export const theme = () => ({});
-    export const props = () => ({});
+    export const props = () => h().props ?? {};
     export const window = () => ({ active: h().active !== false, visible: true, platform: h().platform ?? "macos" });
     export const checking = () => false;
     export const closeOverlay = () => {};
@@ -20,11 +37,12 @@ const STUBS = {
     export const exec = (cmd, args, opts) => h().exec(cmd, args, opts ?? {});
     export const run = () => {};
     export const spaces = () => [];`,
-  "gpui-kit": `const el = () => new Proxy(function () {}, { get: (_t, p) => (p === "then" ? undefined : () => el()) });
+  "gpui-kit": `${ELEMENT}
     export class View {}
     export const div = el, svg = el;`,
-  "gpui-base": `const el = () => new Proxy(function () {}, { get: (_t, p) => (p === "then" ? undefined : () => el()) });
-    export const v_flex = el, h_flex = el, Popover = { new: el }, Button = { new: el }, Checkbox = { new: el };`,
+  "gpui-base": `${ELEMENT}
+    export const v_flex = el, h_flex = el, Popover = { new: el }, Button = { new: el }, Checkbox = { new: el };
+    export const ScrollHandle = { new: () => ({ scroll_to_item() {}, offset: () => ({ x: 0, y: 0 }), content_size: () => ({ width: 0, height: 0 }), viewport_size: () => ({ width: 0, height: 0 }) }) };`,
 };
 const hooks = `const STUBS = ${JSON.stringify(STUBS)};
 export async function resolve(spec, ctx, next) {
@@ -34,8 +52,14 @@ export async function resolve(spec, ctx, next) {
 register("data:text/javascript," + encodeURIComponent(hooks));
 
 const { default: MachineStats } = await import("./main.js");
+const { chooseMachines, SHOWN_KEY } = await import("./choose.js");
 const { UNAME, SH, WIN_ONCE, WIN_EXTRA } = await import("./parse.js");
 const { currentStats, HEARTBEAT_MS, STATS_KEY } = await import("./stats-row.js");
+
+const nodes = (node) => (node == null || node === false || typeof node === "string" ? []
+  : Array.isArray(node.kids) ? [node, ...node.kids.flatMap(nodes)] : []);
+const boxes = (tree) => nodes(tree).filter((n) => n.eid?.startsWith("stats-machine-"));
+const boxRow = () => boxes(chooseMachines({})).find((r) => r.eid === "stats-machine-box");
 
 const LINUX = "os=linux\ncpu=10\nram=20\ndisk=30\n";
 const flush = () => new Promise((r) => setImmediate(r));
@@ -718,6 +742,90 @@ test("hiding this computer stops its reads while remote machines still read", as
     assert.equal(c.h.shared[STATS_KEY]?.machines?.[""], undefined, "no figures for this computer");
     assert.equal(c.h.shared[STATS_KEY]?.machines?.box?.cpu, 10, "the remote machine still reads");
     assert.equal(c.calls.some((x) => x.on === null), false, "no local commands");
+  } finally {
+    await c.stop();
+  }
+});
+
+test("an overlay copy prepares the chooser's scroll and keyboard without starting a collector", () => {
+  globalThis.__herdr = { machines: [], shared: {}, props: { overlay: "o1" }, writes: 0, options: {} };
+  const view = new MachineStats();
+  let focused = false;
+  view.init({}, { focus_handle: () => ({ focus() { focused = true; } }) });
+  assert.equal(view.overlay, "o1");
+  assert.ok(view.choose.scroll, "the list has a scroll handle created in init");
+  assert.equal(focused, true, "the keyboard opens on the active row");
+  assert.equal(view.timer, undefined, "the overlay copy does not collect");
+  assert.equal(view.machines.size, 0);
+});
+
+test("hiding and showing a machine in the chooser between ticks drops its read, even before the next tick", async () => {
+  const pending = [];
+  let boxReads = 0;
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH && on === "box") {
+      boxReads += 1;
+      if (boxReads === 1) return ok(LINUX);
+      const d = deferred();
+      pending.push(d);
+      return d.promise;
+    }
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"]);
+  try {
+    await c.settle();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10);
+    c.advance(10_000);
+    c.tick();
+    await flush();
+    assert.equal(pending.length, 1, "the box's next read is on its way");
+
+    boxRow().on_change(false, { notify() {} });
+    assert.equal(c.h.shared[STATS_KEY].machines.box, undefined, "hiding clears its figures at once");
+    assert.equal(c.view.machines.has("box"), false, "and its cached collector state");
+    boxRow().on_change(true, { notify() {} });
+    pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
+    await c.settle();
+    assert.equal(c.h.shared[STATS_KEY].machines?.box, undefined, "the read begun before the hide is dropped");
+
+    c.tick();
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 2, "showing it starts a fresh read");
+    pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
+    await c.settle();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("hiding and showing a machine in the chooser between ticks discards its failure backoff", async () => {
+  let boxReads = 0;
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH && on === "box") {
+      boxReads += 1;
+      return boxReads === 1 ? Promise.resolve({ code: 1, stdout: "", stderr: "boom" }) : ok(LINUX);
+    }
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"]);
+  try {
+    await c.settle();
+    assert.ok(c.h.shared[STATS_KEY].machines.box.error, "the first read failed and is backed off");
+    const before = c.calls.length;
+    boxRow().on_change(false, { notify() {} });
+    boxRow().on_change(true, { notify() {} });
+    assert.equal(c.calls.length, before, "no command runs before the next tick");
+    c.tick();
+    await c.settle();
+    assert.deepEqual(c.calls.slice(before).filter((x) => x.on === "box").map((x) => x.args[1]), [UNAME, SH],
+      "detection and reading start from scratch");
+    assert.equal(c.h.shared[STATS_KEY].machines.box.error, undefined);
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10);
+    assert.equal(c.h.shared[SHOWN_KEY]?.box, undefined, "and the preference is left shown");
   } finally {
     await c.stop();
   }
