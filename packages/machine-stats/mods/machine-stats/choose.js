@@ -27,6 +27,28 @@ export function onShownChange(fn) {
   return () => listeners.delete(fn);
 }
 
+// Made-up labels for connected machines, shared by the chooser and the standalone panel.
+// alias.machine() picks from 24 names, so two machines can land on the same one; in sorted
+// real-name order each later collision gets " 2", " 3" and so on. Real names only choose which
+// gets the plain label and are never drawn. Pass every connected machine, not just shown ones,
+// so hiding one doesn't renumber the others.
+export function machineLabels(names, hidden) {
+  const labels = new Map();
+  if (!hidden) {
+    for (const name of names) labels.set(name, name);
+    return labels;
+  }
+  const taken = new Set(["this computer", "this mac"]);
+  for (const name of [...new Set(names.filter(Boolean))].sort()) {
+    const base = alias.machine(name);
+    let label = base;
+    for (let n = 2; taken.has(label.toLowerCase()); n += 1) label = `${base} ${n}`;
+    taken.add(label.toLowerCase());
+    labels.set(name, label);
+  }
+  return labels;
+}
+
 function esc(t, close) {
   return Button.new("stats-choose-esc").accessibility_label("Close").tab_index(0).tab_stop(true)
     .on_click(close)
@@ -66,6 +88,7 @@ export function chooseMachines(overlay, state = {}) {
   const hidden = shared("names.hidden") === true;
   const close = () => closeOverlay(overlay);
   const list = ["", ...machines().map((m) => m.name).filter(Boolean).sort()];
+  const labels = machineLabels(list, hidden);
   const clamp = (i) => Math.max(0, Math.min(Number(i) || 0, list.length - 1));
   const activate = (i) => {
     state.at = i;
@@ -116,7 +139,7 @@ export function chooseMachines(overlay, state = {}) {
       .when(Boolean(state.scroll), (el) => el.track_scroll(state.scroll))
       .children(list.map((k, i) =>
         row(t, {
-          key: k, label: k ? (hidden ? alias.machine(k) : k) : "This computer",
+          key: k, label: k ? labels.get(k) : "This computer",
           on: pref[k] !== false, toggle, index: i, active: i === at, handle: state.handle,
         }))));
 }

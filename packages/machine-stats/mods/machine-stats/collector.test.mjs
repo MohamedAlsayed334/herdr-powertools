@@ -58,6 +58,9 @@ const { currentStats, HEARTBEAT_MS, STATS_KEY } = await import("./stats-row.js")
 
 const nodes = (node) => (node == null || node === false || typeof node === "string" ? []
   : Array.isArray(node.kids) ? [node, ...node.kids.flatMap(nodes)] : []);
+const texts = (node) => (typeof node === "string" ? [node]
+  : node == null || node === false ? []
+    : Array.isArray(node.kids) ? node.kids.flatMap(texts) : []);
 const boxes = (tree) => nodes(tree).filter((n) => n.eid?.startsWith("stats-machine-"));
 const boxRow = () => boxes(chooseMachines({})).find((r) => r.eid === "stats-machine-box");
 
@@ -757,6 +760,34 @@ test("an overlay copy prepares the chooser's scroll and keyboard without startin
   assert.equal(focused, true, "the keyboard opens on the active row");
   assert.equal(view.timer, undefined, "the overlay copy does not collect");
   assert.equal(view.machines.size, 0);
+});
+
+test("the panel and chooser use the same collision-free labels while names are hidden", () => {
+  const names = ["host0", "host22", "host66", "host93"];
+  const now = Date.now();
+  const samples = Object.fromEntries(names.map((name) => [name, { os: "linux", cpu: 10, ram: 20, disk: 30, at: now }]));
+  globalThis.__herdr = {
+    machines: names.map((name) => ({ name, layout: "ready" })),
+    shared: {
+      "names.hidden": true,
+      [SHOWN_KEY]: { host0: false },
+      [STATS_KEY]: { machines: samples },
+    },
+    writes: 0,
+    options: {},
+  };
+  const rows = boxes(chooseMachines({}));
+  const chooser = rows.map((r) => r.accessibility_label);
+  assert.deepEqual(chooser, ["This computer", "bastion", "bastion 2", "bastion 3", "bastion 4"]);
+  assert.equal(rows[1].checked, false, "the hidden machine stays listed in the chooser");
+
+  const view = new MachineStats();
+  view.timer = {};
+  const panel = texts(view.render({ spawn() { assert.fail("the panel must not start a collector"); } }));
+  const labels = panel.filter((entry) => entry.startsWith("bastion"));
+  assert.deepEqual(labels, ["bastion 2", "bastion 3", "bastion 4"],
+    "hiding host0 does not renumber the other machines in the panel");
+  assert.deepEqual(chooser.slice(2), labels, "the panel uses the chooser's labels for the shown machines");
 });
 
 test("hiding and showing a machine in the chooser between ticks drops its read, even before the next tick", async () => {

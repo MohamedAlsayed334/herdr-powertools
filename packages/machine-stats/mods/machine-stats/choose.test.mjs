@@ -41,7 +41,7 @@ export async function resolve(spec, ctx, next) {
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks));
 
-const { chooseMachines, SHOWN_KEY } = await import("./choose.js");
+const { chooseMachines, machineLabels, SHOWN_KEY } = await import("./choose.js");
 const { machine } = await import("./alias.js");
 
 const nodes = (node) => (node == null || node === false || typeof node === "string" ? []
@@ -68,6 +68,30 @@ test("the chooser masks remote names while names are hidden, and still writes th
   assert.equal(globalThis.__herdr.shared[SHOWN_KEY].box, undefined, "ticking uses the real key");
   rows[0].on_change(false, { notify() {} });
   assert.equal(globalThis.__herdr.shared[SHOWN_KEY][""], false, "unticking this computer uses the empty key");
+});
+
+test("colliding made-up machine labels are numbered without exposing real names", () => {
+  const names = ["host0", "host22", "host66", "host93"];
+  globalThis.__herdr = {
+    machines: names.map((name) => ({ name, layout: "ready" })),
+    shared: { "names.hidden": true, [SHOWN_KEY]: { host0: false } },
+  };
+  const rows = boxes(chooseMachines({}));
+  assert.deepEqual(rows.map((r) => r.eid), ["stats-machine-local", ...names.map((n) => "stats-machine-" + n)]);
+  const labels = rows.map((r) => r.accessibility_label);
+  assert.deepEqual(labels, ["This computer", "bastion", "bastion 2", "bastion 3", "bastion 4"]);
+  assert.equal(new Set(labels).size, labels.length, "every row can be told apart");
+  assert.deepEqual(rows.map(text), labels, "the visible labels match the accessibility labels");
+  for (const n of names) assert.ok(!labels.some((l) => l.includes(n)), "no real name is drawn");
+
+  rows[4].on_change(false, { notify() {} });
+  assert.equal(globalThis.__herdr.shared[SHOWN_KEY].host93, false, "a numbered row still uses its real key");
+
+  const many = Array.from({ length: 30 }, (_, i) => `node-${i}`);
+  const made = machineLabels(many, true);
+  assert.equal(new Set(made.values()).size, many.length, "more machines than aliases still get distinct labels");
+  assert.equal(machineLabels(["This computer"], true).get("This computer"), "This computer 2",
+    "a remote alias matching the local label is numbered too");
 });
 
 test("the chooser draws real names when names are shown", () => {

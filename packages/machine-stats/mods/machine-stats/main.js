@@ -32,8 +32,7 @@ import { machines, shared, setShared, theme, props, window, checking, layoutOpti
 import { detect, read, extras, EXTRA_RETRY_MS } from "./collect.js";
 import { shownKey } from "./parse.js";
 import { statsRow, statsSide, currentStats, STATS_KEY, HEARTBEAT_MS } from "./stats-row.js";
-import * as alias from "./alias.js";
-import { chooseMachines, SHOWN_KEY, onShownChange } from "./choose.js";
+import { chooseMachines, machineLabels, SHOWN_KEY, onShownChange } from "./choose.js";
 
 // This mod's folder, where the row's icons are (stat-*.svg).
 const MOD = "machine-stats";
@@ -254,11 +253,12 @@ export default class MachineStats extends View {
     const hidden = namesHidden();
     const keys = ["", ...Object.keys(value?.machines ?? {}).filter((k) => k && currentStats(value, k)).sort()]
       .filter(statsShown);
+    const labels = machineLabels([...machines().map((m) => m.name), ...Object.keys(value?.machines ?? {})], hidden);
     return v_flex().id("machine-stats").size_full().overflow_y_scrollbar().bg(t.chrome).py(4).gap(2).children(
       keys.map((k) => v_flex().flex_none()
         .child(h_flex().h(22).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
           .child(svg(`mods/workspace-chrome/${k ? "server" : "monitor"}.svg`).size(13).flex_none())
-          .child(div().flex_1().truncate().child(k ? (hidden ? alias.machine(k) : k) : "This computer"))
+          .child(div().flex_1().truncate().child(k ? labels.get(k) : "This computer"))
           .children([statsSide(currentStats(value, k), t, { mod: MOD, compact: !!p.compact })].filter(Boolean)))
         .child(statsRow(currentStats(value, k), t, { machine: k || null, id: k || "local", compact: !!p.compact, namesHidden: hidden, mod: MOD }))));
   }
