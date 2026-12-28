@@ -56,6 +56,8 @@ export default class MachineStats extends View {
     // props() may answer for another copy after an await: keep what it says now.
     this.overlay = p.overlay;
     this.machines = new Map(); // "" (this computer) or name -> { info, busy, next, fails, epoch, goodAt, extraBusy, extraNext }
+    this.readTasks = new Map(); // key -> token of a detect/read task still running, across a hide
+    this.extraTasks = new Map(); // key -> token of a card-extras task still running, across a hide
     this.data = {};            // the same keys -> stats, as published
     this.shown = {};           // the same keys -> shownKey of what was published
     this.live = new Set();     // the keys the last tick asked for
@@ -83,6 +85,8 @@ export default class MachineStats extends View {
     this.gen++;
     this.live.clear();
     this.machines.clear();
+    this.readTasks.clear();
+    this.extraTasks.clear();
     this.data = {};
     this.shown = {};
     this.off?.();
@@ -91,6 +95,14 @@ export default class MachineStats extends View {
       collector = null;
       if (shared(STATS_KEY) != null) setShared(STATS_KEY, null);
     }
+  }
+
+  track(tasks, key) {
+    const token = {};
+    tasks.set(key, token);
+    return () => {
+      if (tasks.get(key) === token) tasks.delete(key);
+    };
   }
 
   // The chooser changed a machine's preference. Hiding it takes effect now, not on the next tick:
@@ -142,13 +154,14 @@ export default class MachineStats extends View {
   // out is made again EXTRA_RETRY_MS later, until they come once; the card has them from the read
   // after that. Called from tick(), past its checks: never while the switch is off or Herdr
   // isn't in front.
-  askExtras(cx, m, st, now) {
+  askExtras(cx, k, m, st, now) {
     if (st.info?.os !== "windows" || st.info.extra || st.extraBusy || now < st.extraNext) return;
-    if (st.busy || st.fails || now - st.goodAt >= EXTRAS_WITHIN_MS) return;
+    if (st.busy || st.fails || now - st.goodAt >= EXTRAS_WITHIN_MS || this.extraTasks.has(k)) return;
     st.extraBusy = true;
     st.extraNext = now + EXTRA_RETRY_MS;
+    const done = this.track(this.extraTasks, k);
     cx.spawn(async () => {
-      try { await extras(m, st.info); } finally { st.extraBusy = false; }
+      try { await extras(m, st.info); } finally { st.extraBusy = false; done(); }
     });
   }
 
@@ -193,11 +206,15 @@ export default class MachineStats extends View {
 
     for (const m of names) {
       const k = m ?? "";
+      // A hidden machine's record is discarded, so a fresh record must wait for the old task
+      // to retire before starting another round of detection and reads.
+      if (this.readTasks.has(k)) continue;
       if (!this.machines.has(k)) this.machines.set(k, { info: null, busy: false, next: 0, fails: 0, epoch: 0, goodAt: -Infinity, extraBusy: false, extraNext: 0 });
       const st = this.machines.get(k);
-      this.askExtras(cx, m, st, now);
+      this.askExtras(cx, k, m, st, now);
       if (st.busy || now < st.next) continue;
       st.busy = true;
+      const done = this.track(this.readTasks, k);
       const gen = this.gen, epoch = st.epoch;
       // Dropped if the switch went off meanwhile, the machine left the list (even if it is back),
       // or the chooser hid it before the collector's next tick.
@@ -224,6 +241,7 @@ export default class MachineStats extends View {
           s = { ...(this.data[k] ?? { os: st.info?.os ?? null }), error: String(e?.message ?? e).slice(0, 200) };
         } finally {
           st.busy = false;
+          done();
         }
         if (stale()) return;
         this.data[k] = s;
@@ -251,9 +269,10 @@ export default class MachineStats extends View {
     const t = theme();
     const value = shared(STATS_KEY);
     const hidden = namesHidden();
-    const keys = ["", ...Object.keys(value?.machines ?? {}).filter((k) => k && currentStats(value, k)).sort()]
+    const connected = new Set(machines().map((m) => m.name).filter(Boolean));
+    const keys = ["", ...Object.keys(value?.machines ?? {}).filter((k) => k && connected.has(k) && currentStats(value, k)).sort()]
       .filter(statsShown);
-    const labels = machineLabels([...machines().map((m) => m.name), ...Object.keys(value?.machines ?? {})], hidden);
+    const labels = machineLabels([...connected], hidden);
     return v_flex().id("machine-stats").size_full().overflow_y_scrollbar().bg(t.chrome).py(4).gap(2).children(
       keys.map((k) => v_flex().flex_none()
         .child(h_flex().h(22).px(8).gap(7).items_center().text_size(11).text_color(t.dim)

@@ -688,15 +688,66 @@ test("a read begun before a machine was hidden is dropped, even after it is show
     c.tick();
     c.h.shared["powertools.stats.machines"] = {};
     c.tick(); await flush();
-    assert.equal(pending.length, 2, "showing it starts a fresh read");
+    assert.equal(pending.length, 1, "showing it waits for the old check to retire first");
 
     pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
     for (let i = 0; i < 5; i++) await flush();
     assert.notEqual(c.h.shared[STATS_KEY]?.machines?.box?.cpu, 99, "the old read isn't published");
+    assert.equal(pending.length, 1, "the retired check doesn't start another by itself");
 
+    c.tick();
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 2, "then showing it starts a fresh read");
     pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
     for (let i = 0; i < 5; i++) await flush();
     assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "only the fresh read is published");
+  } finally {
+    await c.stop();
+  }
+});
+
+test("hiding and showing during a slow detection waits for it before starting another", async () => {
+  const box = windowsBox();
+  box.hold("sh");
+  const c = await start(box.answer, ["win"]);
+  try {
+    await turns();
+    assert.deepEqual(asked(c), ["sh"]);
+    c.h.shared["powertools.stats.machines"] = { win: false };
+    c.tick();
+    c.h.shared["powertools.stats.machines"] = {};
+    c.tick(); await turns();
+    assert.deepEqual(asked(c), ["sh"], "no second detection while the old one is still running");
+    box.release("sh"); await turns();
+    assert.deepEqual(asked(c), ["sh"], "the old detection stops once it retires");
+    c.tick(); await c.settle();
+    assert.deepEqual(asked(c), ["sh", "sh", "cmd", "once", "typeperf", "nvidia-smi"],
+      "showing it again starts detection from scratch once the old task retires");
+    assert.equal(Math.round(winRow(c).ram), 53);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("hiding and showing doesn't repeat the card's extras while the first call runs", async () => {
+  const box = windowsBox();
+  box.hold("extra");
+  const c = await start(box.answer, ["win"]);
+  try {
+    await turns();
+    c.advance(1000); c.tick(); await turns();
+    assert.equal(asked(c).filter((k) => k === "extra").length, 1);
+    c.h.shared["powertools.stats.machines"] = { win: false };
+    c.tick();
+    c.h.shared["powertools.stats.machines"] = {};
+    c.tick(); await turns();
+    c.advance(1000); c.tick(); await turns();
+    assert.equal(asked(c).filter((k) => k === "extra").length, 1,
+      "the old extras call still holds its place");
+    box.release("extra"); await turns();
+    c.tick(); await c.settle();
+    assert.equal(asked(c).filter((k) => k === "extra").length, 2,
+      "once it retires, the fresh record can ask again");
   } finally {
     await c.stop();
   }
@@ -790,6 +841,30 @@ test("the panel and chooser use the same collision-free labels while names are h
   assert.deepEqual(chooser.slice(2), labels, "the panel uses the chooser's labels for the shown machines");
 });
 
+test("a stale published key doesn't renumber the panel's labels away from the chooser", () => {
+  const sample = { os: "linux", cpu: 10, ram: 20, disk: 30, at: Date.now() };
+  globalThis.__herdr = {
+    machines: [{ name: "host22", layout: "ready" }],
+    shared: {
+      "names.hidden": true,
+      [STATS_KEY]: { machines: { host0: sample, host22: sample } },
+    },
+    writes: 0,
+    options: {},
+  };
+  const rows = boxes(chooseMachines({}));
+  const chooser = rows.map((r) => r.accessibility_label);
+  assert.deepEqual(chooser, ["This computer", "bastion"]);
+
+  const view = new MachineStats();
+  view.timer = {};
+  const panel = texts(view.render({ spawn() { assert.fail("the panel must not start a collector"); } }));
+  const labels = panel.filter((entry) => entry.startsWith("bastion"));
+  assert.deepEqual(labels, ["bastion"],
+    "host0's uncleared sample no longer takes the first alias from connected host22");
+  assert.deepEqual(labels, chooser.slice(1), "the panel label matches the chooser's");
+});
+
 test("hiding and showing a machine in the chooser between ticks drops its read, even before the next tick", async () => {
   const pending = [];
   let boxReads = 0;
@@ -817,6 +892,8 @@ test("hiding and showing a machine in the chooser between ticks drops its read, 
     assert.equal(c.h.shared[STATS_KEY].machines.box, undefined, "hiding clears its figures at once");
     assert.equal(c.view.machines.has("box"), false, "and its cached collector state");
     boxRow().on_change(true, { notify() {} });
+    c.tick(); await flush();
+    assert.equal(pending.length, 1, "a tick while the old read runs doesn't start a second");
     pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
     await c.settle();
     assert.equal(c.h.shared[STATS_KEY].machines?.box, undefined, "the read begun before the hide is dropped");
