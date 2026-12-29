@@ -28,11 +28,11 @@ const STUBS = {
   herdr: `const h = () => globalThis.__herdr;
     export const machines = () => h().machines;
     export const shared = (k) => h().shared[k];
-    export const setShared = (k, v) => { h().shared[k] = v; };
+    export const setShared = (k, v) => { h().shared[k] = v; h().writes = (h().writes ?? 0) + 1; };
     export const closeOverlay = () => {};
     export const theme = () => ({});`,
   "gpui-kit": `${ELEMENT} export const div = el, svg = el; export class View {}`,
-  "gpui-base": `${ELEMENT} export const v_flex = el, h_flex = el, Button = { new: el }, Checkbox = { new: el };`,
+  "gpui-base": `${ELEMENT} export const v_flex = el, h_flex = el, Popover = { new: el }, Button = { new: el }, Checkbox = { new: el };`,
 };
 const hooks = `const STUBS = ${JSON.stringify(STUBS)};
 export async function resolve(spec, ctx, next) {
@@ -41,8 +41,9 @@ export async function resolve(spec, ctx, next) {
 }`;
 register("data:text/javascript," + encodeURIComponent(hooks));
 
-const { chooseMachines, machineLabels, SHOWN_KEY } = await import("./choose.js");
+const { chooseMachines, machineLabels, onShownChange, SHOWN_KEY } = await import("./choose.js");
 const { machine } = await import("./alias.js");
+const { STATS_KEY } = await import("./stats-row.js");
 
 const nodes = (node) => (node == null || node === false || typeof node === "string" ? []
   : Array.isArray(node.kids) ? [node, ...node.kids.flatMap(nodes)] : []);
@@ -68,6 +69,51 @@ test("the chooser masks remote names while names are hidden, and still writes th
   assert.equal(globalThis.__herdr.shared[SHOWN_KEY].box, undefined, "ticking uses the real key");
   rows[0].on_change(false, { notify() {} });
   assert.equal(globalThis.__herdr.shared[SHOWN_KEY][""], false, "unticking this computer uses the empty key");
+});
+
+test("hiding without a collector clears that machine's saved figures", () => {
+  const sample = { os: "linux", cpu: 10, ram: 20, disk: 30, at: Date.now() };
+  globalThis.__herdr = {
+    machines: [{ name: "box", layout: "ready" }],
+    shared: { [STATS_KEY]: { machines: { "": sample, box: sample } } },
+    writes: 0,
+  };
+  const rows = boxes(chooseMachines({}));
+  rows[1].on_change(false, { notify() {} });
+  assert.equal(globalThis.__herdr.shared[SHOWN_KEY].box, false);
+  assert.equal(globalThis.__herdr.shared[STATS_KEY].machines.box, undefined,
+    "Spaces Sidebar has no saved figures for the hidden machine");
+  assert.equal(globalThis.__herdr.shared[STATS_KEY].machines[""], sample, "other figures stay");
+  assert.equal(globalThis.__herdr.writes, 2, "one preference write and one published-sample write");
+
+  rows[0].on_change(false, { notify() {} });
+  assert.equal(globalThis.__herdr.shared[STATS_KEY].machines[""], undefined,
+    "hiding this computer clears its saved figures too");
+  assert.deepEqual(globalThis.__herdr.shared[STATS_KEY], { machines: {} });
+});
+
+test("with a collector, hiding leaves clearing the published sample to the collector", () => {
+  const sample = { os: "linux", cpu: 10, ram: 20, disk: 30, at: Date.now() };
+  globalThis.__herdr = {
+    machines: [{ name: "box", layout: "ready" }],
+    shared: { [STATS_KEY]: { machines: { box: sample } } },
+    writes: 0,
+  };
+  const off = onShownChange((key) => {
+    const published = { ...globalThis.__herdr.shared[STATS_KEY].machines };
+    delete published[key];
+    globalThis.__herdr.shared[STATS_KEY] = { machines: published };
+    globalThis.__herdr.writes += 1;
+  });
+  try {
+    const rows = boxes(chooseMachines({}));
+    rows[1].on_change(false, { notify() {} });
+    assert.equal(globalThis.__herdr.shared[STATS_KEY].machines.box, undefined);
+    assert.equal(globalThis.__herdr.writes, 2,
+      "the preference write and the collector's single publish, no second write from the chooser");
+  } finally {
+    off();
+  }
 });
 
 test("colliding made-up machine labels are numbered without exposing real names", () => {

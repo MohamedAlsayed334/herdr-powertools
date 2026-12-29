@@ -741,6 +741,8 @@ test("hiding and showing doesn't repeat the card's extras while the first call r
     c.tick();
     c.h.shared["powertools.stats.machines"] = {};
     c.tick(); await turns();
+    assert.deepEqual(asked(c).slice(6), ["sh", "cmd", "once", "typeperf", "nvidia-smi"],
+      "a fresh detect/read can start while the old extras still run");
     c.advance(1000); c.tick(); await turns();
     assert.equal(asked(c).filter((k) => k === "extra").length, 1,
       "the old extras call still holds its place");

@@ -8,6 +8,7 @@ import { div, svg } from "gpui-kit";
 import { Button, Checkbox, h_flex, v_flex } from "gpui-base";
 import { closeOverlay, machines, setShared, shared, theme } from "herdr";
 import * as alias from "./alias.js";
+import { STATS_KEY } from "./stats-row.js";
 
 export const SHOWN_KEY = "powertools.stats.machines";
 const NONE = "#00000000";
@@ -100,9 +101,22 @@ export function chooseMachines(overlay, state = {}) {
   const toggle = (key, on, cx, index) => {
     const prev = shared(SHOWN_KEY) ?? {};
     if ((prev[key] !== false) === on) return;
+    const hasCollector = listeners.size > 0;
     const next = { ...prev };
     if (on) delete next[key]; else next[key] = false;
     setShared(SHOWN_KEY, next);
+    // With a collector, its onShownChange listener clears the published figures and republishes.
+    // Without one (e.g. only Spaces Sidebar and this chooser in the layout), no listener would
+    // clear the saved sample, and the sidebar would keep showing it until the three-minute
+    // freshness limit; remove this machine's figures here too.
+    if (!on && !hasCollector) {
+      const value = shared(STATS_KEY);
+      if (Object.hasOwn(value?.machines ?? {}, key)) {
+        const published = { ...value.machines };
+        delete published[key];
+        setShared(STATS_KEY, { machines: published });
+      }
+    }
     activate(index);
     for (const fn of listeners) fn(key, on);
     cx.notify();
