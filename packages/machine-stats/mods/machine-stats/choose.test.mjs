@@ -58,7 +58,7 @@ test("the chooser masks remote names while names are hidden, and still writes th
     shared: { "names.hidden": true, [SHOWN_KEY]: { box: false } },
   };
   const rows = boxes(chooseMachines({}));
-  assert.deepEqual(rows.map((r) => r.eid), ["stats-machine-local", "stats-machine-box"]);
+  assert.deepEqual(rows.map((r) => r.eid), ["stats-machine-this-computer", "stats-machine-m:box"]);
   assert.deepEqual(rows.map((r) => r.accessibility_label), ["This computer", machine("box")]);
   assert.notEqual(rows[1].accessibility_label, "box", "the real machine name isn't drawn");
   assert.equal(text(rows[1]), machine("box"), "the visible label is the made-up name");
@@ -123,7 +123,7 @@ test("colliding made-up machine labels are numbered without exposing real names"
     shared: { "names.hidden": true, [SHOWN_KEY]: { host0: false } },
   };
   const rows = boxes(chooseMachines({}));
-  assert.deepEqual(rows.map((r) => r.eid), ["stats-machine-local", ...names.map((n) => "stats-machine-" + n)]);
+  assert.deepEqual(rows.map((r) => r.eid), ["stats-machine-this-computer", ...names.map((n) => "stats-machine-m:" + n)]);
   const labels = rows.map((r) => r.accessibility_label);
   assert.deepEqual(labels, ["This computer", "bastion", "bastion 2", "bastion 3", "bastion 4"]);
   assert.equal(new Set(labels).size, labels.length, "every row can be told apart");
@@ -160,6 +160,13 @@ test("made-up labels never equal a connected machine's real name", () => {
   const rows = boxes(chooseMachines({}));
   assert.deepEqual(rows.map((r) => r.accessibility_label), ["This computer", ...labels.values()]);
   assert.deepEqual(rows.map(text), rows.map((r) => r.accessibility_label));
+});
+
+test("a remote machine called local gets its own checkbox id", () => {
+  globalThis.__herdr = { machines: [{ name: "local", layout: "ready" }], shared: {} };
+  const rows = boxes(chooseMachines({}));
+  assert.deepEqual(rows.map((r) => r.eid), ["stats-machine-this-computer", "stats-machine-m:local"]);
+  assert.equal(new Set(rows.map((r) => r.eid)).size, rows.length, "every checkbox id is unique");
 });
 
 test("the chooser draws real names when names are shown", () => {
@@ -233,7 +240,7 @@ test("ten rows are capped at five and scroll, and the keyboard reaches the last"
   assert.equal(state.at, total - 1, "Fn+Right is End");
 
   const after = boxes(chooseMachines({}, state));
-  assert.equal(after.at(-1).eid, "stats-machine-" + names.at(-1));
+  assert.equal(after.at(-1).eid, "stats-machine-m:" + names.at(-1));
   assert.equal(after.at(-1).tab_stop, true, "the last machine is the keyboard stop");
   assert.ok(after.at(-1).calls.includes("track_focus"), "and takes the keyboard handle");
   assert.ok(after.slice(0, -1).every((r) => r.tab_stop === false && !r.calls.includes("track_focus")),

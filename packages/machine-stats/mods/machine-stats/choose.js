@@ -65,7 +65,7 @@ function esc(t, close) {
 }
 
 function row(t, { key, label, on, toggle, index, active, handle }) {
-  return Checkbox.new("stats-machine-" + (key || "local")).accessibility_label(label)
+  return Checkbox.new(key ? "stats-machine-m:" + key : "stats-machine-this-computer").accessibility_label(label)
     .tab_index(0).tab_stop(active).checked(on)
     .when(active && Boolean(handle), (el) => el.track_focus(handle))
     .on_change((checked, cx) => toggle(key, checked, cx, index))

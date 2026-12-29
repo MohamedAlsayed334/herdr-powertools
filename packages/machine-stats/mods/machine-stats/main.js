@@ -46,6 +46,10 @@ const EXTRAS_WITHIN_MS = 2000;
 
 // The copy that collects, shared by every copy of this module.
 let collector = null;
+// Pending-task tokens are shared too: turning the feature off and on can hand collection to
+// another copy while the previous copy's task is still running.
+const readTasks = new Map(); // key -> token of a detect/read task still running, across hides, restarts and copies
+const extraTasks = new Map(); // key -> token of a card-extras task still running, across hides, restarts and copies
 
 const namesHidden = () => shared("names.hidden") === true;
 const statsShown = (m) => (shared(SHOWN_KEY) ?? {})[m ?? ""] !== false;
@@ -56,8 +60,6 @@ export default class MachineStats extends View {
     // props() may answer for another copy after an await: keep what it says now.
     this.overlay = p.overlay;
     this.machines = new Map(); // "" (this computer) or name -> { info, busy, next, fails, epoch, goodAt, extraBusy, extraNext }
-    this.readTasks = new Map(); // key -> token of a detect/read task still running, across a hide or a restart
-    this.extraTasks = new Map(); // key -> token of a card-extras task still running, across a hide or a restart
     this.data = {};            // the same keys -> stats, as published
     this.shown = {};           // the same keys -> shownKey of what was published
     this.live = new Set();     // the keys the last tick asked for
@@ -156,10 +158,10 @@ export default class MachineStats extends View {
   // isn't in front.
   askExtras(cx, k, m, st, now) {
     if (st.info?.os !== "windows" || st.info.extra || st.extraBusy || now < st.extraNext) return;
-    if (st.busy || st.fails || now - st.goodAt >= EXTRAS_WITHIN_MS || this.extraTasks.has(k)) return;
+    if (st.busy || st.fails || now - st.goodAt >= EXTRAS_WITHIN_MS || extraTasks.has(k)) return;
     st.extraBusy = true;
     st.extraNext = now + EXTRA_RETRY_MS;
-    const done = this.track(this.extraTasks, k);
+    const done = this.track(extraTasks, k);
     cx.spawn(async () => {
       try { await extras(m, st.info); } finally { st.extraBusy = false; done(); }
     });
@@ -208,13 +210,13 @@ export default class MachineStats extends View {
       const k = m ?? "";
       // A hidden machine's record is discarded, so a fresh record must wait for the old task
       // to retire before starting another round of detection and reads.
-      if (this.readTasks.has(k)) continue;
+      if (readTasks.has(k)) continue;
       if (!this.machines.has(k)) this.machines.set(k, { info: null, busy: false, next: 0, fails: 0, epoch: 0, goodAt: -Infinity, extraBusy: false, extraNext: 0 });
       const st = this.machines.get(k);
       this.askExtras(cx, k, m, st, now);
       if (st.busy || now < st.next) continue;
       st.busy = true;
-      const done = this.track(this.readTasks, k);
+      const done = this.track(readTasks, k);
       const gen = this.gen, epoch = st.epoch;
       // Dropped if the switch went off meanwhile, the machine left the list (even if it is back),
       // or the chooser hid it before the collector's next tick.

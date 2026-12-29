@@ -62,7 +62,7 @@ const texts = (node) => (typeof node === "string" ? [node]
   : node == null || node === false ? []
     : Array.isArray(node.kids) ? node.kids.flatMap(texts) : []);
 const boxes = (tree) => nodes(tree).filter((n) => n.eid?.startsWith("stats-machine-"));
-const boxRow = () => boxes(chooseMachines({})).find((r) => r.eid === "stats-machine-box");
+const boxRow = () => boxes(chooseMachines({})).find((r) => r.eid === "stats-machine-m:box");
 
 const LINUX = "os=linux\ncpu=10\nram=20\ndisk=30\n";
 const flush = () => new Promise((r) => setImmediate(r));
@@ -747,6 +747,90 @@ test("a hidden machine's pending read stays tracked across turning the feature o
     for (let i = 0; i < 5; i++) await flush();
     assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "only the fresh read is published");
   } finally {
+    await c.stop();
+  }
+});
+
+test("another collector copy waits for a detect/read left running by the previous one", async () => {
+  const pending = [];
+  const options = { machine_stats: true };
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH && on === "box") { const d = deferred(); pending.push(d); return d.promise; }
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"], { "powertools.features": options });
+  let b;
+  try {
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 1, "the first copy's box read started");
+
+    c.h.shared[SHOWN_KEY] = { box: false };
+    c.tick();
+    options.machine_stats = false;
+    c.tick();
+    assert.equal(c.timers.size, 0, "the first copy stops when the feature goes off");
+    options.machine_stats = true;
+    b = new MachineStats();
+    b.init({}, c.cx);
+    await flush(); await flush();
+    assert.equal(c.timers.size, 1, "the second copy takes over collection");
+    c.h.shared[SHOWN_KEY] = {};
+    b.tick(c.cx);
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 1, "the second copy waits for the old read");
+    assert.equal(b.machines.has("box"), false, "no fresh state is made while it runs");
+
+    pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY]?.machines?.box?.cpu, undefined, "the old read isn't published");
+
+    b.tick(c.cx);
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 2, "once it retires, the second copy starts a fresh read");
+    pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "only the fresh read is published");
+  } finally {
+    b?.stop();
+    await c.stop();
+  }
+});
+
+test("another collector copy doesn't repeat card extras left running by the previous one", async () => {
+  const box = windowsBox();
+  box.hold("extra");
+  const options = { machine_stats: true };
+  const c = await start(box.answer, ["win"], { "powertools.features": options });
+  let b;
+  try {
+    await turns();
+    c.advance(1000); c.tick(); await turns();
+    assert.equal(asked(c).filter((k) => k === "extra").length, 1);
+
+    c.h.shared[SHOWN_KEY] = { win: false };
+    c.tick();
+    options.machine_stats = false;
+    c.tick();
+    options.machine_stats = true;
+    b = new MachineStats();
+    b.init({}, c.cx);
+    await turns();
+    c.h.shared[SHOWN_KEY] = {};
+    b.tick(c.cx);
+    await turns();
+    assert.deepEqual(asked(c).slice(6), ["sh", "cmd", "once", "typeperf", "nvidia-smi"],
+      "a fresh detect/read can start while the old extras still run");
+    c.advance(1000); b.tick(c.cx); await turns();
+    assert.equal(asked(c).filter((k) => k === "extra").length, 1,
+      "the old extras call still holds its place");
+    box.release("extra"); await turns();
+    b.tick(c.cx);
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(asked(c).filter((k) => k === "extra").length, 2,
+      "once it retires, the second copy can ask again");
+  } finally {
+    b?.stop();
     await c.stop();
   }
 });
