@@ -140,6 +140,28 @@ test("colliding made-up machine labels are numbered without exposing real names"
     "a remote alias matching the local label is numbered too");
 });
 
+test("made-up labels never equal a connected machine's real name", () => {
+  assert.equal(machine("pi"), "nas", "the alias generator's own picks are the fixture");
+  assert.equal(machine("node35"), "studio");
+  const names = ["pi", "nas", "node35", "studio 2"];
+  const labels = machineLabels(names, true);
+  assert.equal(labels.get("nas"), "bastion");
+  assert.equal(labels.get("node35"), "studio");
+  assert.equal(labels.get("pi"), "nas 2", "pi's alias skips the real machine called nas");
+  assert.equal(labels.get("studio 2"), "studio 3", "a collision number skips the real studio 2");
+  assert.equal(new Set(labels.values()).size, labels.size, "every label stays distinct");
+  const real = new Set(names.map((n) => n.toLowerCase()));
+  for (const label of labels.values()) assert.ok(!real.has(label.toLowerCase()), "no real name is drawn");
+
+  globalThis.__herdr = {
+    machines: names.map((name) => ({ name, layout: "ready" })),
+    shared: { "names.hidden": true },
+  };
+  const rows = boxes(chooseMachines({}));
+  assert.deepEqual(rows.map((r) => r.accessibility_label), ["This computer", ...labels.values()]);
+  assert.deepEqual(rows.map(text), rows.map((r) => r.accessibility_label));
+});
+
 test("the chooser draws real names when names are shown", () => {
   globalThis.__herdr = { machines: [{ name: "box", layout: "ready" }], shared: {} };
   const rows = boxes(chooseMachines({}));

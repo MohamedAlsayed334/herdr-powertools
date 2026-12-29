@@ -238,8 +238,12 @@ test("off has no timer, stops a hidden copy and rejects old results after re-ena
     c.view.render(c.cx);
     c.view.render(c.cx);
     await flush(); await flush();
+    assert.equal(c.timers.size, 1);
+    assert.equal(c.calls.length, 2, "the pending read stays tracked across the restart");
     pending.resolve({ code: 0, stdout: LINUX.replace("cpu=10", "cpu=99") });
     await c.settle();
+    assert.equal(c.h.shared[STATS_KEY]?.machines?.[""]?.cpu, undefined, "the old generation's result is dropped");
+    c.tick(); await c.settle();
     assert.equal(c.timers.size, 1);
     assert.equal(c.h.shared[STATS_KEY].machines[""].cpu, 10);
     options.machine_stats = false;
@@ -698,6 +702,47 @@ test("a read begun before a machine was hidden is dropped, even after it is show
     c.tick();
     for (let i = 0; i < 5; i++) await flush();
     assert.equal(pending.length, 2, "then showing it starts a fresh read");
+    pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "only the fresh read is published");
+  } finally {
+    await c.stop();
+  }
+});
+
+test("a hidden machine's pending read stays tracked across turning the feature off and on", async () => {
+  const pending = [];
+  const options = { machine_stats: true };
+  const c = await start((cmd, args, on) => {
+    if (args?.[1] === UNAME) return ok("Linux\n");
+    if (args?.[1] === SH && on === "box") { const d = deferred(); pending.push(d); return d.promise; }
+    if (args?.[1] === SH) return ok(LINUX);
+    return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+  }, ["box"], { "powertools.features": options });
+  try {
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 1, "the box's read started");
+
+    c.h.shared[SHOWN_KEY] = { box: false };
+    c.tick();
+    options.machine_stats = false;
+    c.tick();
+    assert.equal(c.timers.size, 0, "turning the feature off stops the timer");
+    options.machine_stats = true;
+    c.view.render(c.cx);
+    await flush(); await flush();
+    assert.equal(c.timers.size, 1, "turning it back on starts a new timer");
+    c.h.shared[SHOWN_KEY] = {};
+    c.tick();
+    assert.equal(pending.length, 1, "re-showing still waits for the old read across the restart");
+
+    pending[0].resolve({ code: 0, stdout: "os=linux\ncpu=99\nram=99\ndisk=99\n", stderr: "" });
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(c.h.shared[STATS_KEY]?.machines?.box?.cpu, undefined, "the old read isn't published");
+
+    c.tick();
+    for (let i = 0; i < 5; i++) await flush();
+    assert.equal(pending.length, 2, "once the old read retires, a fresh one starts");
     pending[1].resolve({ code: 0, stdout: LINUX, stderr: "" });
     for (let i = 0; i < 5; i++) await flush();
     assert.equal(c.h.shared[STATS_KEY].machines.box.cpu, 10, "only the fresh read is published");

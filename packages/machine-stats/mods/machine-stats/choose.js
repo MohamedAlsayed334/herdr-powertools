@@ -30,16 +30,17 @@ export function onShownChange(fn) {
 
 // Made-up labels for connected machines, shared by the chooser and the standalone panel.
 // alias.machine() picks from 24 names, so two machines can land on the same one; in sorted
-// real-name order each later collision gets " 2", " 3" and so on. Real names only choose which
-// gets the plain label and are never drawn. Pass every connected machine, not just shown ones,
-// so hiding one doesn't renumber the others.
+// real-name order each later collision gets " 2", " 3" and so on. Real names are reserved too,
+// so a generated label can never show another connected machine's real name. Real names only
+// choose which gets the plain label and are never drawn. Pass every connected machine, not just
+// shown ones, so hiding one doesn't renumber the others.
 export function machineLabels(names, hidden) {
   const labels = new Map();
   if (!hidden) {
     for (const name of names) labels.set(name, name);
     return labels;
   }
-  const taken = new Set(["this computer", "this mac"]);
+  const taken = new Set(["this computer", "this mac", ...names.filter(Boolean).map((n) => n.toLowerCase())]);
   for (const name of [...new Set(names.filter(Boolean))].sort()) {
     const base = alias.machine(name);
     let label = base;

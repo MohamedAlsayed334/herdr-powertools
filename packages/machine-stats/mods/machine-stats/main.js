@@ -56,8 +56,8 @@ export default class MachineStats extends View {
     // props() may answer for another copy after an await: keep what it says now.
     this.overlay = p.overlay;
     this.machines = new Map(); // "" (this computer) or name -> { info, busy, next, fails, epoch, goodAt, extraBusy, extraNext }
-    this.readTasks = new Map(); // key -> token of a detect/read task still running, across a hide
-    this.extraTasks = new Map(); // key -> token of a card-extras task still running, across a hide
+    this.readTasks = new Map(); // key -> token of a detect/read task still running, across a hide or a restart
+    this.extraTasks = new Map(); // key -> token of a card-extras task still running, across a hide or a restart
     this.data = {};            // the same keys -> stats, as published
     this.shown = {};           // the same keys -> shownKey of what was published
     this.live = new Set();     // the keys the last tick asked for
@@ -85,8 +85,8 @@ export default class MachineStats extends View {
     this.gen++;
     this.live.clear();
     this.machines.clear();
-    this.readTasks.clear();
-    this.extraTasks.clear();
+    // stop() cannot cancel tasks already spawned; their own finally keeps their tokens until
+    // they retire, so a restarted collector still waits instead of sending a second round.
     this.data = {};
     this.shown = {};
     this.off?.();
